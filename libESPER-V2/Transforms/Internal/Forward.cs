@@ -38,7 +38,12 @@ internal static class PitchSyncFourierCoeffs
         var result = Matrix<Complex32>.Build.Dense(
             pitchSyncWave.RowCount,
             n / 2 + 1,
-            (i, j) => new Complex32(coeffs[i][2 * j] * 2 / n, coeffs[i][2 * j + 1] * 2 / n));
+            (i, j) =>
+            {
+                // DC and Nyquist bins are not mirrored in a real FFT, so they need half the scale
+                var scale = (j == 0 || j == n / 2 ? 1f : 2f) / n;
+                return new Complex32(coeffs[i][2 * j] * scale, coeffs[i][2 * j + 1] * scale);
+            });
         return result;
     }
 
@@ -101,10 +106,17 @@ internal static class UnvoicedAnalysis
 {
     private static Matrix<float> PitchSyncWaveFromCoeffs(Matrix<Complex32> fourierCoeffs)
     {
+        var lastBin = fourierCoeffs.ColumnCount - 1;
         var realCoeffs = Matrix<float>.Build.Dense(
             fourierCoeffs.RowCount,
             fourierCoeffs.ColumnCount * 2,
-            (i, j) => j % 2 == 0 ? fourierCoeffs[i, j / 2].Real : fourierCoeffs[i, j / 2].Imaginary);
+            (i, j) =>
+            {
+                var bin = j / 2;
+                if (j % 2 == 1) return fourierCoeffs[i, bin].Imaginary;
+                // DC and Nyquist bins are stored at half scale; double them for the inverse transform
+                return fourierCoeffs[i, bin].Real * (bin == 0 || bin == lastBin ? 2f : 1f);
+            });
         float[][] coeffs = realCoeffs.ToRowArrays();
         var n = fourierCoeffs.ColumnCount * 2 - 2;
         for (var i = 0; i < fourierCoeffs.RowCount; i++) Fourier.InverseReal(coeffs[i], n, FourierOptions.NoScaling);
@@ -131,7 +143,8 @@ internal static class UnvoicedAnalysis
             var section = pitchSyncWave.Row(i);
             var previousSection = pitchSyncWave.Row(i == 0 ? i : i - 1);
             var nextSection = pitchSyncWave.Row(i == sections - 1 ? sections - 1 : i + 1);
-            section.MapIndexedInplace((j, val) => (val + previousSection[j] * ((float)j / sections) + nextSection[j] * (1 - (float)j / sections)) / 2);
+            var fadeDenom = Math.Max(section.Count - 1, 1);
+            section.MapIndexedInplace((j, val) => (val + previousSection[j] * (1 - (float)j / fadeDenom) + nextSection[j] * ((float)j / fadeDenom)) / 2);
 
             var resampled = WhittakerShannon.Resample(section, count);
             result.SetSubVector(start, count, resampled);
@@ -153,16 +166,21 @@ internal static class UnvoicedAnalysis
         var (voicedWave, coverage, validity) = WaveFromPitchSyncWave(pitchSyncWave, pitchDetection, wave.Count);
         var output = Matrix<float>.Build.Dense(nBatches, n, 0);
         var sectionValidity = new bool[nBatches];
+        var windowLength = 2 * n - 2;
+        // Hann window of the same shape used during reconstruction, normalised to unit mean square
+        // so the stored magnitudes directly correspond to the residual power spectrum
+        var analysisWindow = Vector<float>.Build.Dense(windowLength,
+            j => (float)Math.Pow(Math.Cos(Math.PI * (j - windowLength / 2.0) / windowLength), 2));
+        analysisWindow = analysisWindow / (float)Math.Sqrt(analysisWindow.PointwisePower(2).Mean());
         for (var i = 0; i < nBatches; i++)
         {
-            var windowStart = i * stepSize + (stepSize / 2 - n - 1);
-            var windowLength = 2 * n - 2;
+            var windowStart = i * stepSize + (stepSize / 2 - n + 1);
             if (windowStart < 0) windowStart = 0;
             if (windowStart + windowLength > wave.Count) windowStart = wave.Count - windowLength;
             var window = wave.SubVector(windowStart, windowLength).ToArray();
             var voicedWindow = voicedWave.SubVector(windowStart, windowLength);
             var unvoicedWindow = new float[windowLength + 2]; // +2 to have enough storage for the (inplace) result
-            for (var j = 0; j < windowLength; j++) unvoicedWindow[j] = coverage[windowStart + j] ? (window[j] - voicedWindow[j]) : 0;
+            for (var j = 0; j < windowLength; j++) unvoicedWindow[j] = analysisWindow[j] * (coverage[windowStart + j] ? (window[j] - voicedWindow[j]) : 0);
             Fourier.ForwardReal(unvoicedWindow, windowLength);
             for (var j = 0; j < n; j++)
                 output[i, j] = (float)Math.Sqrt(Math.Pow(unvoicedWindow[2 * j], 2) + Math.Pow(unvoicedWindow[2 * j + 1], 2));

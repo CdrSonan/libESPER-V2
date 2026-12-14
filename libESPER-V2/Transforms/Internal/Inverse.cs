@@ -83,51 +83,74 @@ internal static class InverseResolve
         for (var i = 0; i < audio.Length; i++)
         {
             var il = i;
-            var rowArr = Vector<float>.Build.Dense(n + 2,
-                j => j % 2 == 0 ? amplitudes[il, j / 2] : 0).ToArray();
-            Fourier.InverseReal(rowArr, n);
-            rowArr[n] = rowArr[0];
-            rowArr[n + 1] = rowArr[1];
-            var coords = Vector<float>.Build.Dense(
-                2 * audio.Config.StepSize,
-                j => (phase + j * n / pitch[il]) % n);
-            phase = (2 * (float)Math.PI * phase + audio.Config.StepSize / pitch[il]) % (2 * (float)Math.PI);
-            var outputSection = WhittakerShannon.Interpolate(
-                Vector<float>.Build.DenseOfArray(rowArr),
-                coords);
-            var leftOutputSection = outputSection.SubVector(
-                0, 
-                audio.Config.StepSize).PointwiseMultiply(hannWindowLeft);
+            Vector<float> leftOutputSection;
+            Vector<float> nextRightOutputSection;
+            if (pitch[il] <= 0)
+            {
+                // no pitch in this frame: no voiced output, phase does not advance
+                leftOutputSection = Vector<float>.Build.Dense(audio.Config.StepSize, 0);
+                nextRightOutputSection = Vector<float>.Build.Dense(audio.Config.StepSize, 0);
+            }
+            else
+            {
+                var rowArr = Vector<float>.Build.Dense(n + 2,
+                    j => j % 2 == 0 ? amplitudes[il, j / 2] : 0).ToArray();
+                Fourier.InverseReal(rowArr, n);
+                rowArr[n] = rowArr[0];
+                rowArr[n + 1] = rowArr[1];
+                // phase is in radians; coords are positions within the n-sample pitch-sync period
+                var coords = Vector<float>.Build.Dense(
+                    2 * audio.Config.StepSize,
+                    j => (phase / (2 * (float)Math.PI) * n + j * n / pitch[il]) % n);
+                phase = (phase + 2 * (float)Math.PI * audio.Config.StepSize / pitch[il]) % (2 * (float)Math.PI);
+                if (phase < 0) phase += 2 * (float)Math.PI;
+                var outputSection = WhittakerShannon.Interpolate(
+                    Vector<float>.Build.DenseOfArray(rowArr),
+                    coords);
+                leftOutputSection = outputSection.SubVector(
+                    0,
+                    audio.Config.StepSize).PointwiseMultiply(hannWindowLeft);
+                nextRightOutputSection = outputSection.SubVector(
+                    audio.Config.StepSize,
+                    audio.Config.StepSize).PointwiseMultiply(hannWindowRight);
+            }
             output.SetSubVector(
                 i * audio.Config.StepSize,
                 audio.Config.StepSize,
                 rightOutputSection + leftOutputSection);
-            rightOutputSection = outputSection.SubVector(
-                audio.Config.StepSize,
-                audio.Config.StepSize).PointwiseMultiply(hannWindowRight);
-            
+            rightOutputSection = nextRightOutputSection;
         }
-        return (output * n, phase);
+        return (output * (float)(Math.Sqrt(n) * audio.Config.StepSize), phase);
     }
 
     public static Vector<float> ReconstructUnvoiced(EsperAudio audio, int seed)
     {
         var generator = new MersenneTwister(seed, true);
         var unvoiced = audio.GetUnvoiced();
+        var nUnvoiced = audio.Config.NUnvoiced;
+        var windowLength = 2 * nUnvoiced - 2;
         var coeffs = Matrix<double>.Build.Dense(
             audio.Length,
-            2 * audio.Config.NUnvoiced,
-            (i, j) => Normal.Sample(generator, 0, unvoiced[i, j / 2] / Math.Sqrt(Math.PI / 2)));
+            2 * nUnvoiced,
+            (i, j) =>
+            {
+                var bin = j / 2;
+                var mag = unvoiced[i, bin];
+                var isRealBin = bin == 0 || bin == nUnvoiced - 1;
+                if (j % 2 == 1 && isRealBin) return 0.0; // DC and Nyquist bins are real-valued
+                // match the bin power (E|c|^2 = mag^2) rather than the mean magnitude
+                return Normal.Sample(generator, 0, isRealBin ? mag : mag / Math.Sqrt(2));
+            });
         var output = Vector<float>.Build.Dense(audio.Length * audio.Config.StepSize, 0);
         var norm = Vector<float>.Build.Dense(audio.Length * audio.Config.StepSize, 0);
-        var offset = audio.Config.StepSize / 2 - audio.Config.NUnvoiced + 1;
-        var window = HanningWindow(audio.Config.NUnvoiced * 2 - 2);
+        var offset = audio.Config.StepSize / 2 - nUnvoiced + 1;
+        var window = HanningWindow(windowLength);
         for (var i = 0; i < audio.Length; i++)
         {
             var coeffsArr = coeffs.Row(i).ToArray();
-            Fourier.InverseReal(coeffsArr, audio.Config.NUnvoiced * 2 - 2);
+            Fourier.InverseReal(coeffsArr, windowLength);
             var index = i * audio.Config.StepSize + offset;
-            var count = audio.Config.NUnvoiced * 2 - 2;
+            var count = windowLength;
             var localOffset = 0;
             if (index < 0)
             {
@@ -145,9 +168,16 @@ internal static class InverseResolve
                 (j) => window[localOffset + j] * (float)coeffsArr[localOffset + j]);
             var buffer = output.SubVector(index, count);
             output.SetSubVector(index, count, buffer + wave);
+            var windowSection = window.SubVector(localOffset, count);
             var normBuffer = norm.SubVector(index, count);
-            norm.SetSubVector(index, count, normBuffer + window.SubVector(localOffset, count));
+            norm.SetSubVector(index, count, normBuffer + windowSection.PointwisePower(2));
         }
-        return output / norm;
+        // unvoiced frames are independent noise, so overlap-add normalises by the sqrt of summed window squares
+        var normSqrt = Vector<float>.Build.Dense(norm.Count, i =>
+        {
+            var s = MathF.Sqrt(norm[i]);
+            return s <= 0f ? 1e-30f : s;
+        });
+        return output / normSqrt;
     }
 }
