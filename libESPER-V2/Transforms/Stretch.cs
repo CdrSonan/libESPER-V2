@@ -40,6 +40,8 @@ public static class Stretch
         output.SetVoicedAmps(loopedAmps);
         output.SetVoicedPhases(loopedPhases);
         output.SetUnvoiced(interpolatedUnvoiced);
+        if (config.NEnvelope > 0)
+            output.SetNoiseEnvelope(StretchData(input.GetNoiseEnvelope(), length));
         return output;
     }
     

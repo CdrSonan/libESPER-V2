@@ -60,6 +60,28 @@ public class SerializationTest
     }
 
     [Test]
+    public void SerializeDeserialize_WithNoiseEnvelope_ShouldRoundTrip()
+    {
+        var audio = MockFactories.CreateMockEsperAudio(10, 129, 8);
+        var serializedData = Serialization.Serialize(audio);
+        var deserializedAudio = Serialization.Deserialize(serializedData);
+        Assert.That(audio.Config, Is.EqualTo(deserializedAudio.Config));
+        Assert.That(audio.GetNoiseEnvelope(), Is.EqualTo(deserializedAudio.GetNoiseEnvelope()));
+        Assert.That(audio.GetFrames(), Is.EqualTo(deserializedAudio.GetFrames()));
+    }
+
+    [Test]
+    public void SerializeDeserializeCompressed_WithNoiseEnvelope_ShouldRoundTrip()
+    {
+        var audio = MockFactories.CreateMockCompressedEsperAudio(10, 129, 8);
+        var serializedData = Serialization.Serialize(audio);
+        var deserializedAudio = Serialization.DeserializeCompressed(serializedData);
+        Assert.That(audio.Config, Is.EqualTo(deserializedAudio.Config));
+        Assert.That(audio.GetNoiseEnvelope(), Is.EqualTo(deserializedAudio.GetNoiseEnvelope()));
+        Assert.That(audio.GetFrames(), Is.EqualTo(deserializedAudio.GetFrames()));
+    }
+
+    [Test]
     public void DeserializeCompressed_WithInvalidFileStandard_ShouldThrowException()
     {
         // Arrange

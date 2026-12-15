@@ -5,8 +5,8 @@ namespace libESPER_V2.Transforms;
 
 public static class Serialization
 {
-    private const uint FileStandard = 12;
-    
+    private const uint FileStandard = 13;
+
     public static byte[] Serialize(EsperAudio audio)
     {
         using var stream = new MemoryStream();
@@ -15,7 +15,8 @@ public static class Serialization
         stream.Write(BitConverter.GetBytes(audio.Config.NVoiced));
         stream.Write(BitConverter.GetBytes(audio.Config.NUnvoiced));
         stream.Write(BitConverter.GetBytes(audio.Config.StepSize));
-        
+        stream.Write(BitConverter.GetBytes(audio.Config.NEnvelope));
+
         stream.Write(BitConverter.GetBytes(audio.Length));
         var frames = audio.GetFrames();
         var data = frames.ToRowMajorArray();
@@ -36,6 +37,7 @@ public static class Serialization
         stream.Write(BitConverter.GetBytes(audio.Config.StepSize));
         stream.Write(BitConverter.GetBytes(audio.Config.TemporalCompression));
         stream.Write(BitConverter.GetBytes(audio.Config.SpectralCompression));
+        stream.Write(BitConverter.GetBytes(audio.Config.NEnvelope));
         stream.Write(BitConverter.GetBytes(audio.Length));
         stream.Write(BitConverter.GetBytes(audio.CompressedLength));
         var frames = audio.GetFrames();
@@ -53,7 +55,7 @@ public static class Serialization
         using var reader = new BinaryReader(stream);
         
         var readFileStd = reader.ReadUInt32();
-        if (readFileStd != FileStandard)
+        if (readFileStd is not (FileStandard or 12))
             throw new InvalidDataException("Unsupported file standard version.");
         var isCompressed = reader.ReadBoolean();
         if (isCompressed)
@@ -62,7 +64,9 @@ public static class Serialization
         var nVoiced = reader.ReadUInt16();
         var nUnvoiced = reader.ReadUInt16();
         var stepSize = reader.ReadInt32();
-        var config = new EsperAudioConfig(nVoiced, nUnvoiced, stepSize);
+        // file standard 12 predates the noise envelope block
+        var nEnvelope = readFileStd >= 13 ? reader.ReadUInt16() : (ushort)0;
+        var config = new EsperAudioConfig(nVoiced, nUnvoiced, stepSize, nEnvelope);
         
         var length = reader.ReadInt32();
         var width = config.FrameSize();
@@ -83,19 +87,21 @@ public static class Serialization
         using var reader = new BinaryReader(stream);
         
         var readFileStd = reader.ReadUInt32();
-        if (readFileStd != FileStandard)
+        if (readFileStd is not (FileStandard or 12))
             throw new InvalidDataException("Unsupported file standard version.");
         var isCompressed = reader.ReadBoolean();
         if (!isCompressed)
             throw new InvalidDataException("This method only supports compressed EsperAudio data. Use Deserialize instead.");
-        
+
         var nVoiced = reader.ReadUInt16();
         var nUnvoiced = reader.ReadUInt16();
         var stepSize = reader.ReadInt32();
         var temporalCompression = reader.ReadInt32();
         var spectralCompression = reader.ReadInt32();
-        
-        var config = new CompressedEsperAudioConfig(nVoiced, nUnvoiced, stepSize, temporalCompression, spectralCompression);
+        // file standard 12 predates the noise envelope block
+        var nEnvelope = readFileStd >= 13 ? reader.ReadUInt16() : (ushort)0;
+
+        var config = new CompressedEsperAudioConfig(nVoiced, nUnvoiced, stepSize, temporalCompression, spectralCompression, nEnvelope);
         var length = reader.ReadInt32();
         var compressedLength = reader.ReadInt32();
         

@@ -7,28 +7,32 @@ namespace libESPER_V2.Tests;
 
 public static class MockFactories
 {
-    public static EsperAudio CreateMockEsperAudio(int nVoiced, int nUnvoiced)
+    public static EsperAudio CreateMockEsperAudio(int nVoiced, int nUnvoiced, int nEnvelope = 0)
     {
         const int length = 1000;
         const int stepSize = 256;
-        var config = new EsperAudioConfig((ushort)nVoiced, (ushort)nUnvoiced, stepSize);
+        var config = new EsperAudioConfig((ushort)nVoiced, (ushort)nUnvoiced, stepSize, (ushort)nEnvelope);
         var audio = new EsperAudio(length, config);
         // Set a constant pitch of approx. 440 Hz assuming 44 kHz sample rate
         audio.SetPitch(Vector<float>.Build.Dense(length, 110.0f));
         audio.SetVoicedAmps(Matrix<float>.Build.Dense(length, nVoiced, (i, j) => j < 5 ? 1 : 0));
         audio.SetUnvoiced(Matrix<float>.Build.Dense(length, nUnvoiced, (i, j) => 0.5f));
+        if (nEnvelope > 0)
+            audio.SetNoiseEnvelope(Matrix<float>.Build.Dense(length, nEnvelope, (i, j) => 1.0f));
         return audio;
     }
 
-    public static CompressedEsperAudio CreateMockCompressedEsperAudio(int nVoiced, int nUnvoiced)
+    public static CompressedEsperAudio CreateMockCompressedEsperAudio(int nVoiced, int nUnvoiced, int nEnvelope = 0)
     {
         const int length = 1000;
         const int stepSize = 256;
-        var config = new CompressedEsperAudioConfig((ushort)nVoiced, (ushort)nUnvoiced, stepSize, 4, 2);
+        var config = new CompressedEsperAudioConfig((ushort)nVoiced, (ushort)nUnvoiced, stepSize, 4, 2, (ushort)nEnvelope);
         var audio = new CompressedEsperAudio(length, config);
         audio.SetPitch(Vector<float>.Build.Dense(audio.CompressedLength, 110.0f));
         audio.SetVoiced(Matrix<float>.Build.Dense(audio.CompressedLength, nVoiced, (i, j) => j < 5 ? 1 : 0));
         audio.SetUnvoiced(Matrix<float>.Build.Dense(audio.CompressedLength, nUnvoiced / 2, (i, j) => 0.5f));
+        if (nEnvelope > 0)
+            audio.SetNoiseEnvelope(Matrix<float>.Build.Dense(audio.CompressedLength, nEnvelope, (i, j) => 1.0f));
         return audio;
     }
     

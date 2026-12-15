@@ -170,4 +170,49 @@ public class EsperAudioTest
         var unvoiced = esperAudio.GetUnvoiced();
         ClassicAssert.True(unvoiced.ToRowMajorArray().All(x => x >= 0));
     }
+
+    [Test]
+    public void FrameSize_WithNoiseEnvelope_IncludesEnvelopeColumns()
+    {
+        var config = new EsperAudioConfig(2, 16, 10, 8);
+
+        ClassicAssert.AreEqual(1 + 2 * 2 + 16 + 8, config.FrameSize());
+    }
+
+    [Test]
+    public void GetSetNoiseEnvelope_WithEnvelopeConfig_RoundTrips()
+    {
+        var config = new EsperAudioConfig(2, 16, 10, 8);
+        var esperAudio = new EsperAudio(5, config);
+        var envelope = Matrix<float>.Build.Dense(5, 8, (i, j) => i * 8 + j);
+        esperAudio.SetNoiseEnvelope(envelope);
+
+        ClassicAssert.AreEqual(envelope, esperAudio.GetNoiseEnvelope());
+        ClassicAssert.AreEqual(envelope.Row(2), esperAudio.GetNoiseEnvelope(2));
+        ClassicAssert.AreEqual(envelope.SubMatrix(1, 3, 0, 8), esperAudio.GetNoiseEnvelope(1, 4));
+
+        esperAudio.SetNoiseEnvelope(1, Vector<float>.Build.Dense(8, 2f));
+        ClassicAssert.AreEqual(2f, esperAudio.GetNoiseEnvelope(1)[0]);
+    }
+
+    [Test]
+    public void GetSetNoiseEnvelope_WithWrongSize_ShouldThrowException()
+    {
+        var config = new EsperAudioConfig(2, 16, 10, 8);
+        var esperAudio = new EsperAudio(5, config);
+
+        Assert.Throws<ArgumentException>(() =>
+            esperAudio.SetNoiseEnvelope(Matrix<float>.Build.Dense(5, 4, 0f)));
+        Assert.Throws<ArgumentException>(() =>
+            esperAudio.SetNoiseEnvelope(0, Vector<float>.Build.Dense(4, 0f)));
+    }
+
+    [Test]
+    public void ConfigEquality_WithDifferentEnvelopeSize_ShouldNotBeEqual()
+    {
+        var configA = new EsperAudioConfig(2, 16, 10, 8);
+        var configB = new EsperAudioConfig(2, 16, 10, 0);
+
+        ClassicAssert.AreNotEqual(configA, configB);
+    }
 }

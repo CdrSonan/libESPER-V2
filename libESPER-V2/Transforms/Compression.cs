@@ -1,6 +1,7 @@
 ﻿using libESPER_V2.Core;
 using libESPER_V2.Utils;
 using MathNet.Numerics.LinearAlgebra;
+using MathNet.Numerics.Statistics;
 
 namespace libESPER_V2.Transforms;
 
@@ -30,11 +31,13 @@ public static class Compression
         }
         compressedUnvoiced.MapInplace(x => (float)Math.Log(Math.Max(x, 0) + eps));
 
+        var envelope = audio.GetNoiseEnvelope();
+
         var extension = Matrix<float>.Build.Dense(
-            audio.Length % temporalCompression, 
+            audio.Length % temporalCompression,
             compressedAudio.Config.FrameSize(),
             0);
-        var frames = pitch.Append(voiced).Append(compressedUnvoiced).Stack(extension);
+        var frames = pitch.Append(voiced).Append(compressedUnvoiced).Append(envelope).Stack(extension);
         var compressedFrames = Matrix<float>.Build.Dense(
             compressedAudio.CompressedLength,
             compressedAudio.Config.FrameSize(),
@@ -67,12 +70,26 @@ public static class Compression
             unvoiced.SetRow(i, unvoicedFrame);
         }
 
-        var frames = pitch.Append(voiced).Append(voicedPhases).Append(unvoiced);
+        var frames = pitch.Append(voiced).Append(voicedPhases).Append(unvoiced).Append(audio.GetNoiseEnvelope());
         var decompressedFrames = Matrix<float>.Build.Dense(
             audio.Length,
             decompressedAudio.Config.FrameSize(),
             (i, j) => frames[i / audio.Config.TemporalCompression, j]);
         decompressedAudio.SetFrames(decompressedFrames);
+        if (audio.Config.NEnvelope > 0)
+        {
+            // temporal averaging breaks the unit-mean-square normalisation of the envelope
+            var envelope = decompressedAudio.GetNoiseEnvelope().Clone();
+            for (var i = 0; i < decompressedAudio.Length; i++)
+            {
+                var row = envelope.Row(i);
+                var meanSquare = row.PointwisePower(2).Mean();
+                envelope.SetRow(i, meanSquare > 1e-12f
+                    ? row / (float)Math.Sqrt(meanSquare)
+                    : Vector<float>.Build.Dense(audio.Config.NEnvelope, 1f));
+            }
+            decompressedAudio.SetNoiseEnvelope(envelope);
+        }
         return decompressedAudio;
     }
 }

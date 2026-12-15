@@ -11,7 +11,7 @@ namespace libESPER_V2.Core
         // Constructors
         public EsperAudio(Matrix<float> data, EsperAudioConfig config)
         {
-            this.Config = new EsperAudioConfig(config.NVoiced, config.NUnvoiced, config.StepSize);
+            this.Config = new EsperAudioConfig(config.NVoiced, config.NUnvoiced, config.StepSize, config.NEnvelope);
             if (data.ColumnCount != Config.FrameSize())
             {
                 throw new ArgumentException("Data matrix column count does not match frame size.");
@@ -21,7 +21,7 @@ namespace libESPER_V2.Core
         }
         public EsperAudio(int length, EsperAudioConfig config)
         {
-            this.Config = new EsperAudioConfig(config.NVoiced, config.NUnvoiced, config.StepSize);
+            this.Config = new EsperAudioConfig(config.NVoiced, config.NUnvoiced, config.StepSize, config.NEnvelope);
             this.Length = length;
             this._data = Matrix<float>.Build.Dense(length, Config.FrameSize(), 0.0f);
         }
@@ -49,6 +49,12 @@ namespace libESPER_V2.Core
             var unvoiced = GetUnvoiced();
             unvoiced.MapInplace(x => x < 0 ? 0 : x); // Ensure unvoiced amplitudes are non-negative
             SetUnvoiced(unvoiced);
+            if (Config.NEnvelope > 0)
+            {
+                var envelope = GetNoiseEnvelope();
+                envelope.MapInplace(x => x < 0 ? 0 : x); // Ensure envelope values are non-negative
+                SetNoiseEnvelope(envelope);
+            }
         }
 
         // Getters
@@ -151,6 +157,26 @@ namespace libESPER_V2.Core
                 throw new ArgumentOutOfRangeException(nameof(start), "Start or end index out of range.");
             }
             return _data.SubMatrix(start, end - start, 1 + 2 * Config.NVoiced, Config.NUnvoiced);
+        }
+        public Matrix<float> GetNoiseEnvelope()
+        {
+            return _data.SubMatrix(0, Length, 1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope);
+        }
+        public Vector<float> GetNoiseEnvelope(int index)
+        {
+            if (index < 0 || index >= Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index), "Index out of range.");
+            }
+            return _data.Row(index).SubVector(1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope);
+        }
+        public Matrix<float> GetNoiseEnvelope(int start, int end)
+        {
+            if (start < 0 || end > Length || start > end)
+            {
+                throw new ArgumentOutOfRangeException(nameof(start), "Start or end index out of range.");
+            }
+            return _data.SubMatrix(start, end - start, 1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope);
         }
 
         // Setters
@@ -310,6 +336,38 @@ namespace libESPER_V2.Core
             }
             _data.SetSubMatrix(start, end - start, 1 + 2 * Config.NVoiced, Config.NUnvoiced, unvoiced);
         }
+        public void SetNoiseEnvelope(Matrix<float> envelope)
+        {
+            if (envelope.RowCount != Length || envelope.ColumnCount != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope matrix size does not match existing size.");
+            }
+            _data.SetSubMatrix(0, Length, 1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope, envelope);
+        }
+        public void SetNoiseEnvelope(int index, Vector<float> envelope)
+        {
+            if (index < 0 || index >= Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index), "Index out of range.");
+            }
+            if (envelope.Count != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope vector size does not match existing size.");
+            }
+            _data.SetSubMatrix(index, 1, 1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope, envelope.ToRowMatrix());
+        }
+        public void SetNoiseEnvelope(int start, int end, Matrix<float> envelope)
+        {
+            if (start < 0 || end > Length || start > end)
+            {
+                throw new ArgumentOutOfRangeException(nameof(start), "Start or end index out of range.");
+            }
+            if (envelope.RowCount != end - start || envelope.ColumnCount != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope matrix size does not match existing size.");
+            }
+            _data.SetSubMatrix(start, end - start, 1 + 2 * Config.NVoiced + Config.NUnvoiced, Config.NEnvelope, envelope);
+        }
     }
 
     public class EsperAudioConfig
@@ -317,8 +375,11 @@ namespace libESPER_V2.Core
         public readonly ushort NVoiced;
         public readonly ushort NUnvoiced;
         public readonly int StepSize;
+        // Number of low-resolution samples describing the glottal-cycle modulation
+        // of the unvoiced (noise) part within one pitch period. 0 disables modulation.
+        public readonly ushort NEnvelope;
 
-        public EsperAudioConfig(ushort nVoiced, ushort nUnvoiced, int stepSize)
+        public EsperAudioConfig(ushort nVoiced, ushort nUnvoiced, int stepSize, ushort nEnvelope = 0)
         {
             if (nVoiced < 1)
             {
@@ -340,6 +401,7 @@ namespace libESPER_V2.Core
             this.NVoiced = nVoiced;
             this.NUnvoiced = nUnvoiced;
             this.StepSize = stepSize;
+            this.NEnvelope = nEnvelope;
         }
 
         public EsperAudioConfig(CompressedEsperAudioConfig config)
@@ -347,6 +409,7 @@ namespace libESPER_V2.Core
             this.NVoiced = config.NVoiced;
             this.NUnvoiced = config.NUnvoiced;
             this.StepSize = config.StepSize;
+            this.NEnvelope = config.NEnvelope;
         }
 
         public override bool Equals(object? obj)
@@ -358,17 +421,18 @@ namespace libESPER_V2.Core
 
         private bool Equals(EsperAudioConfig other)
         {
-            return NVoiced == other.NVoiced && NUnvoiced == other.NUnvoiced && StepSize == other.StepSize;
+            return NVoiced == other.NVoiced && NUnvoiced == other.NUnvoiced && StepSize == other.StepSize &&
+                   NEnvelope == other.NEnvelope;
         }
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(NVoiced, NUnvoiced, StepSize);
+            return HashCode.Combine(NVoiced, NUnvoiced, StepSize, NEnvelope);
         }
 
         public int FrameSize()
         {
-            return 1 + 2 * NVoiced + NUnvoiced;
+            return 1 + 2 * NVoiced + NUnvoiced + NEnvelope;
         }
     }
 
@@ -492,6 +556,33 @@ namespace libESPER_V2.Core
                 end - start,
                 1 + Config.NVoiced,
                 Config.NUnvoiced / Config.SpectralCompression);
+        }
+        public Matrix<float> GetNoiseEnvelope()
+        {
+            return _data.SubMatrix(0,
+                CompressedLength,
+                1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope);
+        }
+        public Vector<float> GetNoiseEnvelope(int index)
+        {
+            if (index < 0 || index >= CompressedLength)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index), "Index out of range.");
+            }
+            return _data.Row(index).SubVector(1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope);
+        }
+        public Matrix<float> GetNoiseEnvelope(int start, int end)
+        {
+            if (start < 0 || end >= CompressedLength || start > end)
+            {
+                throw new ArgumentOutOfRangeException(nameof(start), "Start or end index out of range.");
+            }
+            return _data.SubMatrix(start,
+                end - start,
+                1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope);
         }
 
         // Setters
@@ -634,8 +725,55 @@ namespace libESPER_V2.Core
                 Config.NUnvoiced / Config.SpectralCompression,
                 unvoiced);
         }
+        public void SetNoiseEnvelope(Matrix<float> envelope)
+        {
+            if (envelope.RowCount != CompressedLength || envelope.ColumnCount != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope matrix size does not match existing size.");
+            }
+            _data.SetSubMatrix(
+                0,
+                CompressedLength,
+                1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope,
+                envelope);
+        }
+        public void SetNoiseEnvelope(int index, Vector<float> envelope)
+        {
+            if (index < 0 || index >= CompressedLength)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index), "Index out of range.");
+            }
+            if (envelope.Count != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope vector size does not match existing size.");
+            }
+            _data.SetSubMatrix(
+                index,
+                1,
+                1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope,
+                envelope.ToRowMatrix());
+        }
+        public void SetNoiseEnvelope(int start, int end, Matrix<float> envelope)
+        {
+            if (start < 0 || end >= CompressedLength || start > end)
+            {
+                throw new ArgumentOutOfRangeException(nameof(start), "Start or end index out of range.");
+            }
+            if (envelope.RowCount != end - start || envelope.ColumnCount != Config.NEnvelope)
+            {
+                throw new ArgumentException("Noise envelope matrix size does not match existing size.");
+            }
+            _data.SetSubMatrix(
+                start,
+                end - start,
+                1 + Config.NVoiced + Config.NUnvoiced / Config.SpectralCompression,
+                Config.NEnvelope,
+                envelope);
+        }
     }
-    
+
     public class CompressedEsperAudioConfig
     {
         public readonly ushort NVoiced;
@@ -643,8 +781,9 @@ namespace libESPER_V2.Core
         public readonly int StepSize;
         public readonly int TemporalCompression;
         public readonly int SpectralCompression;
+        public readonly ushort NEnvelope;
 
-        public CompressedEsperAudioConfig(ushort nVoiced, ushort nUnvoiced, int stepSize, int temporalCompression, int spectralCompression)
+        public CompressedEsperAudioConfig(ushort nVoiced, ushort nUnvoiced, int stepSize, int temporalCompression, int spectralCompression, ushort nEnvelope = 0)
         {
             if (nVoiced < 1)
             {
@@ -668,6 +807,7 @@ namespace libESPER_V2.Core
             this.StepSize = stepSize;
             this.TemporalCompression = temporalCompression;
             this.SpectralCompression = spectralCompression;
+            this.NEnvelope = nEnvelope;
         }
 
         public CompressedEsperAudioConfig(EsperAudioConfig config, int temporalCompression, int spectralCompression)
@@ -677,6 +817,7 @@ namespace libESPER_V2.Core
             this.StepSize = config.StepSize;
             this.TemporalCompression = temporalCompression;
             this.SpectralCompression = spectralCompression;
+            this.NEnvelope = config.NEnvelope;
         }
 
         public override bool Equals(object? obj)
@@ -692,17 +833,18 @@ namespace libESPER_V2.Core
                    NUnvoiced == other.NUnvoiced &&
                    StepSize == other.StepSize &&
                    SpectralCompression == other.SpectralCompression &&
-                   TemporalCompression == other.TemporalCompression;
+                   TemporalCompression == other.TemporalCompression &&
+                   NEnvelope == other.NEnvelope;
         }
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(NVoiced, NUnvoiced, StepSize, SpectralCompression, TemporalCompression);
+            return HashCode.Combine(NVoiced, NUnvoiced, StepSize, SpectralCompression, TemporalCompression, NEnvelope);
         }
 
         public int FrameSize()
         {
-            return 1 + NVoiced + NUnvoiced / SpectralCompression;
+            return 1 + NVoiced + NUnvoiced / SpectralCompression + NEnvelope;
         }
     }
 }

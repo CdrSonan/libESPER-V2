@@ -144,8 +144,64 @@ internal static class UnvoicedAnalysis
         return (result, coverage, validity);
     }
 
-    public static Matrix<float> MakeUnvoicedPart(Matrix<Complex32> fourierCoeffs, Vector<float> wave,
-        PitchDetection pitchDetection, int stepSize, int n)
+    // Estimates the glottal-cycle modulation of the unvoiced part: for every valid pitch
+    // period, the residual (wave - voiced) is split into nEnvelope chunks and the RMS per
+    // chunk gives a low-resolution amplitude envelope over one period. Envelopes of the
+    // periods overlapping a batch are averaged, and each row is normalised to unit mean
+    // square so the modulation reshapes the noise within a period without changing its power.
+    private static Matrix<float> MakeNoiseEnvelope(Vector<float> wave, Vector<float> voicedWave, bool[] coverage,
+        PitchDetection pitchDetection, int stepSize, int batches, int nEnvelope)
+    {
+        var markers = pitchDetection.PitchMarkers(null);
+        var markerValidity = pitchDetection.Validity(null);
+        var output = Matrix<float>.Build.Dense(batches, nEnvelope, 1f);
+        if (nEnvelope == 0) return output;
+        var start = 0;
+        var end = 0;
+        for (var i = 0; i < batches; i++)
+        {
+            while (start + 1 < markers.Count && markers[start + 1] < i * stepSize) start++;
+            while (end < markers.Count - 1 && markers[end] <= (i + 1) * stepSize) end++;
+            var count = end - start;
+            if (count == 0) continue; // no pitch periods in this batch: leave flat
+            var buffer = Vector<float>.Build.Dense(nEnvelope, 0f);
+            var used = 0;
+            for (var j = start; j < end; j++)
+            {
+                if (!markerValidity[j]) continue;
+                var pStart = markers[j];
+                var pCount = markers[j + 1] - markers[j];
+                for (var e = 0; e < nEnvelope; e++)
+                {
+                    var c0 = pStart + e * pCount / nEnvelope;
+                    var c1 = pStart + (e + 1) * pCount / nEnvelope;
+                    double sum = 0;
+                    var usedSamples = 0;
+                    for (var s = c0; s < c1; s++)
+                    {
+                        if (!coverage[s]) continue;
+                        var r = wave[s] - voicedWave[s];
+                        sum += r * r;
+                        usedSamples++;
+                    }
+                    buffer[e] += usedSamples > 0 ? (float)Math.Sqrt(sum / usedSamples) : 0f;
+                }
+                used++;
+            }
+            if (used == 0) continue; // no valid periods in this batch: leave flat
+            buffer /= used;
+            var meanSquare = buffer.PointwisePower(2).Mean();
+            if (meanSquare > 1e-12f)
+                buffer /= (float)Math.Sqrt(meanSquare);
+            else
+                buffer = Vector<float>.Build.Dense(nEnvelope, 1f);
+            output.SetRow(i, buffer);
+        }
+        return output;
+    }
+
+    public static (Matrix<float>, Matrix<float>) MakeUnvoicedPart(Matrix<Complex32> fourierCoeffs, Vector<float> wave,
+        PitchDetection pitchDetection, int stepSize, int n, int nEnvelope)
     {
         var nBatches = wave.Count / stepSize;
         var pitchSyncWave = PitchSyncWaveFromCoeffs(fourierCoeffs);
@@ -198,7 +254,8 @@ internal static class UnvoicedAnalysis
                 output[j, i] = filtered.Mean[j];
         }
 
-        return output;
+        var noiseEnvelope = MakeNoiseEnvelope(wave, voicedWave, coverage, pitchDetection, stepSize, nBatches, nEnvelope);
+        return (output, noiseEnvelope);
     }
 }
 

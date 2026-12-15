@@ -4,6 +4,7 @@ using MathNet.Numerics.Distributions;
 using MathNet.Numerics.IntegralTransforms;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.Random;
+using MathNet.Numerics.Statistics;
 
 namespace libESPER_V2.Transforms.Internal;
 
@@ -123,7 +124,95 @@ internal static class InverseResolve
         return (output * (float)(Math.Sqrt(n) * audio.Config.StepSize), phase);
     }
 
-    public static Vector<float> ReconstructUnvoiced(EsperAudio audio, int seed)
+    // Per-sample fundamental phase, accumulated exactly like ReconstructVoiced, so the
+    // unvoiced modulation stays locked to the same pitch phase as the voiced part.
+    private static Vector<float> PhaseTrack(Vector<float> pitch, int stepSize, float startPhase)
+    {
+        var total = pitch.Count * stepSize;
+        var track = Vector<float>.Build.Dense(total);
+        var workingPhase = startPhase;
+        var s = 0;
+        for (var i = 0; i < stepSize / 2; i++)
+        {
+            track[s++] = workingPhase;
+            if (pitch.First() == 0) continue;
+            workingPhase += 2 * (float)Math.PI / pitch.First();
+            workingPhase %= 2 * (float)Math.PI;
+        }
+        for (var i = 0; i < pitch.Count - 1; i++)
+        {
+            for (var j = 0; j < stepSize; j++)
+            {
+                var currentPitch = pitch[i] + (pitch[i + 1] - pitch[i]) * j / stepSize;
+                track[s++] = workingPhase;
+                if (currentPitch == 0) continue;
+                workingPhase += 2 * (float)Math.PI / currentPitch;
+                workingPhase %= 2 * (float)Math.PI;
+            }
+        }
+        for (var i = 0; i < stepSize / 2; i++)
+        {
+            track[s++] = workingPhase;
+            if (pitch.Last() == 0) continue;
+            workingPhase += 2 * (float)Math.PI / pitch.Last();
+            workingPhase %= 2 * (float)Math.PI;
+        }
+        return track;
+    }
+
+    // Multiplies the stationary unvoiced reconstruction by the glottal-cycle noise
+    // envelope: at every sample the envelope is evaluated at the current position within
+    // the pitch period (from the phase track) and interpolated between batch rows.
+    private static Vector<float> ApplyNoiseEnvelope(EsperAudio audio, Vector<float> unvoiced, float phase)
+    {
+        var nEnvelope = audio.Config.NEnvelope;
+        if (nEnvelope == 0) return unvoiced;
+        var envelope = audio.GetNoiseEnvelope();
+        var stepSize = audio.Config.StepSize;
+        var total = unvoiced.Count;
+        var phaseTrack = PhaseTrack(audio.GetPitch(), stepSize, phase);
+        // rows that are all zero (e.g. produced by transforms that don't carry the envelope)
+        // are treated as flat so the unvoiced part is not silenced
+        var flat = new bool[audio.Length];
+        for (var i = 0; i < audio.Length; i++)
+            flat[i] = envelope.Row(i).PointwisePower(2).Mean() < 1e-12f;
+        var mult = Vector<float>.Build.Dense(total);
+        for (var s = 0; s < total; s++)
+        {
+            int rowA, rowB;
+            float t;
+            if (s < stepSize / 2)
+            {
+                rowA = 0; rowB = 0; t = 0;
+            }
+            else if (s >= total - stepSize / 2)
+            {
+                rowA = audio.Length - 1; rowB = audio.Length - 1; t = 0;
+            }
+            else
+            {
+                var m = s - stepSize / 2;
+                rowA = m / stepSize;
+                rowB = rowA + 1;
+                t = (m % stepSize) / (float)stepSize;
+            }
+            var p = phaseTrack[s] / (2 * (float)Math.PI);
+            p -= MathF.Floor(p);
+            var pos = p * nEnvelope;
+            var k = (int)pos % nEnvelope;
+            var frac = pos - (int)pos;
+            var kNext = (k + 1) % nEnvelope;
+            float Sample(int row)
+            {
+                if (flat[row]) return 1f;
+                return envelope[row, k] * (1 - frac) + envelope[row, kNext] * frac;
+            }
+            mult[s] = (1 - t) * Sample(rowA) + t * Sample(rowB);
+        }
+        return unvoiced.PointwiseMultiply(mult);
+    }
+
+    public static Vector<float> ReconstructUnvoiced(EsperAudio audio, int seed, float phase = 0)
     {
         var generator = new MersenneTwister(seed, true);
         var unvoiced = audio.GetUnvoiced();
@@ -181,6 +270,6 @@ internal static class InverseResolve
             var s = MathF.Sqrt(norm[i]);
             return s <= 0f ? 1e-30f : s;
         });
-        return output / normSqrt;
+        return ApplyNoiseEnvelope(audio, output / normSqrt, phase);
     }
 }

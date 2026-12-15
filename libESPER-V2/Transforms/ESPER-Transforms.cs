@@ -41,8 +41,10 @@ public static class EsperTransforms
         var (voicedAmps, voicedPhases) = VoicedAnalysis.MakeVoicedPart(smoothedCoeffs, pitchDetection, config.StepSize, batches);
         output.SetVoicedAmps(voicedAmps);
         output.SetVoicedPhases(voicedPhases);
-        var unvoiced = UnvoicedAnalysis.MakeUnvoicedPart(smoothedCoeffs, x, pitchDetection, config.StepSize, config.NUnvoiced);
+        var (unvoiced, noiseEnvelope) = UnvoicedAnalysis.MakeUnvoicedPart(smoothedCoeffs, x, pitchDetection, config.StepSize, config.NUnvoiced, config.NEnvelope);
         output.SetUnvoiced(unvoiced);
+        if (config.NEnvelope > 0)
+            output.SetNoiseEnvelope(noiseEnvelope);
         output.Validate();
         return output;
     }
@@ -50,14 +52,14 @@ public static class EsperTransforms
     public static (Vector<float>, float) Inverse(EsperAudio x, float phase = 0)
     {
         var (voiced, newPhase) = InverseResolve.ReconstructVoiced(x, phase);
-        var unvoiced = InverseResolve.ReconstructUnvoiced(x, 727);
+        var unvoiced = InverseResolve.ReconstructUnvoiced(x, 727, phase);
         return (voiced + unvoiced, newPhase);
     }
-    
+
     public static (Vector<float>, float) InverseApprox(EsperAudio x, float phase = 0)
     {
         var (voiced, newPhase) = InverseResolve.ReconstructVoicedFourier(x, phase);
-        var unvoiced = InverseResolve.ReconstructUnvoiced(x, 727);
+        var unvoiced = InverseResolve.ReconstructUnvoiced(x, 727, phase);
         return (voiced + unvoiced, newPhase);
     }
 }
