@@ -129,18 +129,21 @@ internal static class InverseResolve
         var unvoiced = audio.GetUnvoiced();
         var nUnvoiced = audio.Config.NUnvoiced;
         var windowLength = 2 * nUnvoiced - 2;
-        var coeffs = Matrix<double>.Build.Dense(
-            audio.Length,
-            2 * nUnvoiced,
-            (i, j) =>
-            {
-                var bin = j / 2;
-                var mag = unvoiced[i, bin];
-                var isRealBin = bin == 0 || bin == nUnvoiced - 1;
-                if (j % 2 == 1 && isRealBin) return 0.0; // DC and Nyquist bins are real-valued
+        // Fill sequentially: MathNet's Build.Dense evaluates its factory in parallel,
+        // which would make the seeded RNG draws non-reproducible
+        var coeffs = Matrix<double>.Build.Dense(audio.Length, 2 * nUnvoiced);
+        for (var i = 0; i < audio.Length; i++)
+        for (var j = 0; j < 2 * nUnvoiced; j++)
+        {
+            var bin = j / 2;
+            var mag = unvoiced[i, bin];
+            var isRealBin = bin == 0 || bin == nUnvoiced - 1;
+            if (j % 2 == 1 && isRealBin)
+                coeffs[i, j] = 0.0; // DC and Nyquist bins are real-valued
+            else
                 // match the bin power (E|c|^2 = mag^2) rather than the mean magnitude
-                return Normal.Sample(generator, 0, isRealBin ? mag : mag / Math.Sqrt(2));
-            });
+                coeffs[i, j] = Normal.Sample(generator, 0, isRealBin ? mag : mag / Math.Sqrt(2));
+        }
         var output = Vector<float>.Build.Dense(audio.Length * audio.Config.StepSize, 0);
         var norm = Vector<float>.Build.Dense(audio.Length * audio.Config.StepSize, 0);
         var offset = audio.Config.StepSize / 2 - nUnvoiced + 1;

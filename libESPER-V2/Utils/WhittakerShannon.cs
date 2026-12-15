@@ -1,9 +1,29 @@
+using MathNet.Numerics.IntegralTransforms;
 using MathNet.Numerics.LinearAlgebra;
 
 namespace libESPER_V2.Utils;
 
 internal static class WhittakerShannon
 {
+    // Ideal low-pass filter: removes all FFT bins above maxBin so that resampling
+    // to a grid with Nyquist maxBin does not alias. No-op when the signal is
+    // already bandlimited to maxBin.
+    private static Vector<float> LowPass(Vector<float> signal, int maxBin)
+    {
+        var count = signal.Count;
+        var buffer = new float[count + 2];
+        for (var i = 0; i < count; i++) buffer[i] = signal[i];
+        Fourier.ForwardReal(buffer, count, FourierOptions.NoScaling);
+        for (var k = maxBin + 1; 2 * k < buffer.Length; k++)
+        {
+            buffer[2 * k] = 0;
+            if (2 * k + 1 < buffer.Length) buffer[2 * k + 1] = 0;
+        }
+        Fourier.InverseReal(buffer, count, FourierOptions.NoScaling);
+        // NoScaling inverse returns count * x
+        return Vector<float>.Build.Dense(count, i => buffer[i] / count);
+    }
+
     public static Vector<float> Interpolate(Vector<float> wave, Vector<float> coords)
     {
         var alternatingWave = wave.MapIndexed((i, val) => i % 2 == 0 ? val : -val);
@@ -36,7 +56,9 @@ internal static class WhittakerShannon
     }
     public static Vector<float> Resample(Vector<float> signal, int n)
     {
-        var scale = Vector<float>.Build.Dense(n, i => i * (float)signal.Count / n);
-        return Interpolate(signal, scale);
+        // Downsampling aliases content above the new Nyquist (bin n/2); low-pass first
+        var source = signal.Count > n ? LowPass(signal, n / 2) : signal;
+        var scale = Vector<float>.Build.Dense(n, i => i * (float)source.Count / n);
+        return Interpolate(source, scale);
     }
 }

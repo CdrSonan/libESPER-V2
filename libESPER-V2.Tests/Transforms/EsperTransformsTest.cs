@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using libESPER_V2.Core;
 using libESPER_V2.Transforms;
 using MathNet.Numerics.Distributions;
@@ -81,8 +82,12 @@ public class EsperTransformsTest
     public void Loop_NoiseInput_ReturnsSimilar(int length, double scale, int nVoiced, int nUnvoiced, int stepSize)
     {
         var generator = new MersenneTwister(39, true);
-        var waveform = Vector<float>.Build.Dense(length,
-            i => (float)Normal.Sample(generator, 0, scale));
+        // MathNet's Build.Dense(size, func) evaluates func in parallel, in non-deterministic
+        // order, so RNG draws must happen sequentially beforehand to keep the test reproducible
+        var samples = new double[length];
+        for (var i = 0; i < length; i++)
+            samples[i] = Normal.Sample(generator, 0, scale);
+        var waveform = Vector<float>.Build.DenseOfArray(samples.Select(x => (float)x).ToArray());
         var config = new EsperAudioConfig((ushort)nVoiced, (ushort)nUnvoiced, stepSize);
         var fwdConfig = new EsperForwardConfig
         {
