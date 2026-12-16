@@ -56,48 +56,34 @@ internal static class PitchSyncFourierCoeffs
         double initialVarianceMultiplier = 1,
         double initialObsStdMultiplier = 0.5)
     {
-        var smoothedCoeffs = Matrix<Complex32>.Build.Dense(fourierCoeffs.RowCount, fourierCoeffs.ColumnCount);
-
-        var filter = new KalmanFilter(processNoiseVariance, measurementNoiseVariance, robustThreshold, scaleForgettingFactor);
-        for (var i = 0; i < fourierCoeffs.ColumnCount; i++)
+        static float MedianOfThree(float a, float b, float c)
         {
-            var basisReal = fourierCoeffs.Column(i).Map(val => (double)val.Real);
-
-            var realWarmupCount = Math.Min(8, basisReal.Count);
-            var realWarmup = basisReal.SubVector(0, realWarmupCount);
-            var realWarmupVariance = realWarmup.Count > 1
-                ? realWarmup.Variance()
-                : 0.0;
-            var realWarmupStd = Math.Sqrt(Math.Max(realWarmupVariance, 0.0));
-            var filteredReal = filter.Filter(
-                basisReal,
-                realWarmup.Mean(),
-                Math.Max(
-                    realWarmupVariance * initialVarianceMultiplier,
-                    processNoiseVariance) + 0.0001,
-                Math.Max(
-                    realWarmupStd * initialObsStdMultiplier,
-                    Math.Sqrt(measurementNoiseVariance)) + 0.0001);
-            var basisImag = fourierCoeffs.Column(i).Map(val => (double)val.Imaginary);
-            var imagWarmupCount = Math.Min(8, basisImag.Count);
-            var imagWarmup = basisImag.SubVector(0, imagWarmupCount);
-            var imagWarmupVariance = imagWarmup.Count > 1
-                ? imagWarmup.Variance()
-                : 0.0;
-            var imagWarmupStd = Math.Sqrt(Math.Max(imagWarmupVariance, 0.0));
-            var filteredImag = filter.Filter(
-                basisImag,
-                imagWarmup.Mean(),
-                Math.Max(
-                    imagWarmupVariance * initialVarianceMultiplier,
-                    processNoiseVariance) + 0.0001,
-                Math.Max(
-                    imagWarmupStd * initialObsStdMultiplier,
-                    Math.Sqrt(measurementNoiseVariance)) + 0.0001);
-
-            for (var j = 0; j < fourierCoeffs.RowCount; j++)
-                smoothedCoeffs[j, i] = new Complex32(filteredReal.Mean[j], filteredImag.Mean[j]);
+            if (a > b) (a, b) = (b, a);
+            if (b > c) (b, c) = (c, b);
+            if (a > b) (a, b) = (b, a);
+            return b;
         }
+
+        var smoothedCoeffs = fourierCoeffs.Clone();
+
+        for (var i = 1; i < fourierCoeffs.RowCount - 1; i++)
+        {
+            var medianVector = Vector<Complex32>.Build.Dense(
+                fourierCoeffs.ColumnCount,
+                j =>
+                {
+                    var previous = fourierCoeffs[i - 1, j];
+                    var current = fourierCoeffs[i, j];
+                    var next = fourierCoeffs[i + 1, j];
+
+                    return new Complex32(
+                        MedianOfThree(previous.Real, current.Real, next.Real),
+                        MedianOfThree(previous.Imaginary, current.Imaginary, next.Imaginary));
+                });
+
+            smoothedCoeffs.SetRow(i, medianVector);
+        }
+
         return smoothedCoeffs;
     }
 }
